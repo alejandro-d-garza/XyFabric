@@ -1,0 +1,18 @@
+edition = "2024";
+
+package xyfabric.protocol.v1;
+
+import "google/protobuf/timestamp.proto";
+
+message Envelope {
+    string topic = 1;
+    bytes payload = 2;
+
+    // metadata
+    string message_id = 3;
+    google.protobuf.Timestamp = 4;
+    string source = 5;
+    string message_type = 6;
+    string correlation_id = 7;
+    string reply_to = 8;
+}
