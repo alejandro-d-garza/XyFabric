@@ -1,6 +1,6 @@
-edition = "2024";
+syntax = "proto3";
 
-package xyfabric.protocol.v1;
+package xyfabric.sdk;
 
 import "google/protobuf/timestamp.proto";
 
@@ -10,7 +10,7 @@ message Envelope {
 
     // metadata
     string message_id = 3;
-    google.protobuf.Timestamp = 4;
+    google.protobuf.Timestamp timestamp = 4;
     string source = 5;
     string message_type = 6;
     string correlation_id = 7;
