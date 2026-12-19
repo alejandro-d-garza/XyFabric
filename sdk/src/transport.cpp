@@ -75,6 +75,11 @@ NATSTransport::NATSTransport(const std::string& url) {
     _conn.reset(raw_conn);
 }
 
+// TODO: Implement
+NATSTransport::~NATSTransport() {
+
+}
+
 
 
 void NATSTransport::publish(const Envelope& envelope) {
@@ -102,13 +107,12 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
     if (_subscriptions.contains(topic))
         throw std::runtime_error("Already subscribed to topic: " + topic);
     if (!handler)
-        throw std::invalid_argument("Empty EnvelopeHandler");
+        throw std::invalid_argument("Empty Envelope handler");
 
-    auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{nullptr, std::move(handler)});
-
-    Subscription& subscription = it->second;
-
-    natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, &subscription);
+    // Subscribe
+    auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{{nullptr, natsSubscription_Destroy}, std::move(handler)});
+    natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, this);
+    
     if (status != NATS_OK) {
         _subscriptions.erase(it);
         throw std::runtime_error("Failed to subscribe: " + std::string(natsStatus_GetText(status)));
@@ -121,9 +125,17 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         return;
     // natsMsg_Destroy() is called if our subsequent operations fail
     std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
+    std::string topic = natsMsg_GetSubject(msg);
 
-    // Grab Subscription from closure
-    auto* subscription = static_cast<Subscription*>(closure);
+    auto* transport = static_cast<NATSTransport*>(closure);
+
+    // Prevent operating on a dangling subscription pointer upon unsubscription.
+    std::scoped_lock lock(transport->_sub_mutex);
+
+    auto it = transport->_subscriptions.find(topic);
+
+    if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
+        return;
 
     try {
         // Deserialize binary Protobuf data
@@ -131,7 +143,7 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         Envelope envelope = deserializeEnvelope(serialized);
 
         // Verify topic consistency
-        if (envelope.topic != natsMsg_GetSubject(msg)) {
+        if (envelope.topic != topic) {
             throw std::runtime_error("Envelope topic mismatch");
         }
 
@@ -143,8 +155,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
             envelope.reply_to.clear();
         }
 
-        // Invoke callback
-        subscription->handler(envelope);
+        // To avoid clogging the NATS delivery thread, this callback shall do nothing more than offload/schedule work to another thread.
+        it->second.handler(envelope);
     } catch (const std::exception& e) {
         std::cerr << "Failed to process NATS message: " << e.what() << "\n";
     } catch (...) {
@@ -154,19 +166,18 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
 
 
 
-// TODO: Implement
 void NATSTransport::unsubscribe(const std::string& topic) {
-
+    std::scoped_lock lock(_sub_mutex);
+    _subscriptions.erase(topic); // RAII handles NATS unsubscription
 }
 
-// TODO: Implement
 void NATSTransport::unsubscribe_all() {
-
+    std::scoped_lock lock(_sub_mutex);
+    _subscriptions.clear();
 }
 
 
-
-// TODO: Implement
+// TODO: Implement this as my own asynchronous API using publish and subscribe.
 void NATSTransport::request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout) {
 
 }

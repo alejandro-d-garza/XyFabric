@@ -63,20 +63,29 @@ class NATSTransport : public EnvelopeTransport {
 private:
     std::unique_ptr<natsConnection, decltype(&natsConnection_Destroy)> _conn{nullptr, natsConnection_Destroy};
 
+    using NATSSubscription = std::unique_ptr<natsSubscription, decltype(&natsSubscription_Destroy)>;
+
     struct Subscription {
-        natsSubscription* handle = nullptr;
+        NATSSubscription handle{nullptr, natsSubscription_Destroy};
         EnvelopeHandler handler;
     };
 
     // Maps: topic string -> Subscription object
     std::unordered_map<std::string, Subscription> _subscriptions;
     std::mutex _sub_mutex;
+    std::atomic<bool> _is_shutdown = false;
 public:
     /**
      * Instantiate a NATSTransport.
      * @param url Used to establish a connection to the running NATS server.
+     * TODO: Establish a default URL for a local user
      */
     NATSTransport(const std::string& url);
+
+    /**
+     * @brief Ensures clean destruction; blocks incoming operations, ensures outstanding ones complete.
+     */
+    ~NATSTransport();
 
     /**
      * @brief Publish a one-way message via Envelope to a given topic.
