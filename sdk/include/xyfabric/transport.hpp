@@ -3,6 +3,7 @@
 #include "xyfabric/envelope.hpp"
 
 #include <functional>
+#include <mutex>
 #include <nats/nats.h>
 
 
@@ -61,6 +62,15 @@ protected:
 class NATSTransport : public EnvelopeTransport {
 private:
     std::unique_ptr<natsConnection, decltype(&natsConnection_Destroy)> _conn{nullptr, natsConnection_Destroy};
+
+    struct Subscription {
+        natsSubscription* handle = nullptr;
+        EnvelopeHandler handler;
+    };
+
+    // Maps: topic string -> Subscription object
+    std::unordered_map<std::string, Subscription> _subscriptions;
+    std::mutex _sub_mutex;
 public:
     /**
      * Instantiate a NATSTransport.
@@ -92,4 +102,7 @@ public:
      * @brief Publish an Envelope to a topic and expect an Envelope in response within the timeout period.
      */
     void request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) override;
+
+private:
+    static void onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept;
 };

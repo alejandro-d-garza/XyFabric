@@ -33,7 +33,6 @@ std::string EnvelopeTransport::serializeEnvelope(const Envelope& envelope) {
     return serialized;
 }
 
-// TODO: Implement
 Envelope EnvelopeTransport::deserializeEnvelope(const std::string& envelope_str) {
     // Extract data from serialized bytes
     xyfabric::sdk::Envelope proto;
@@ -65,6 +64,8 @@ Envelope EnvelopeTransport::deserializeEnvelope(const std::string& envelope_str)
     return envelope;
 }
 
+
+
 NATSTransport::NATSTransport(const std::string& url) {
     // created a temporary raw ptr to match C API's arguments. we persist it with the NATSTransport's unique_ptr, _conn.
     natsConnection* raw_conn = nullptr;
@@ -74,28 +75,84 @@ NATSTransport::NATSTransport(const std::string& url) {
     _conn.reset(raw_conn);
 }
 
+
+
 void NATSTransport::publish(const Envelope& envelope) {
     // Serialize Envelope with Protobuf functions
     std::string nats_payload = serializeEnvelope(envelope);
 
-    // Create natsMsg
-    natsMsg* msg = nullptr;
-    natsStatus status = natsMsg_Create(&msg, envelope.topic.c_str(), nullptr, nats_payload.c_str(), nats_payload.length());
-    if (status != NATS_OK) {
-        throw std::runtime_error("Failed to create NATS message: " + std::string(natsStatus_GetText(status)));
-    }
+    if (nats_payload.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("Serialized payload size exceeds size of int");
 
-    // Publish natsMsg
-    natsConnection_PublishMsg(_conn.get(), msg);
+    // Publish
+    natsStatus status = natsConnection_Publish(_conn.get(), envelope.topic.c_str(), nats_payload.data(), nats_payload.size());
     if (status != NATS_OK) {
         throw std::runtime_error("Failed to publish message to NATS server: " + std::string(natsStatus_GetText(status)));
     }
 }
 
-// TODO: Implement
-void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler) {
 
+
+void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler) {
+    std::scoped_lock lock(_sub_mutex);
+
+    natsSubscription* raw_sub = nullptr;
+
+    // Validate
+    if (_subscriptions.contains(topic))
+        throw std::runtime_error("Already subscribed to topic: " + topic);
+    if (!handler)
+        throw std::invalid_argument("Empty EnvelopeHandler");
+
+    auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{nullptr, std::move(handler)});
+
+    Subscription& subscription = it->second;
+
+    natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, &subscription);
+    if (status != NATS_OK) {
+        _subscriptions.erase(it);
+        throw std::runtime_error("Failed to subscribe: " + std::string(natsStatus_GetText(status)));
+    }
 }
+
+void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept {
+    // Message pointer
+    if (!msg)
+        return;
+    // natsMsg_Destroy() is called if our subsequent operations fail
+    std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
+
+    // Grab Subscription from closure
+    auto* subscription = static_cast<Subscription*>(closure);
+
+    try {
+        // Deserialize binary Protobuf data
+        std::string serialized(natsMsg_GetData(msg), natsMsg_GetDataLength(msg));
+        Envelope envelope = deserializeEnvelope(serialized);
+
+        // Verify topic consistency
+        if (envelope.topic != natsMsg_GetSubject(msg)) {
+            throw std::runtime_error("Envelope topic mismatch");
+        }
+
+        // If applicable (e.g. for a request), attach a reply_to topic.
+        if (const char* reply = natsMsg_GetReply(msg)) {
+            envelope.reply_to = reply;
+        }
+        else {
+            envelope.reply_to.clear();
+        }
+
+        // Invoke callback
+        subscription->handler(envelope);
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to process NATS message: " << e.what() << "\n";
+    } catch (...) {
+        std::cerr << "Unknown NATS message processing error\n";
+    }
+}
+
+
 
 // TODO: Implement
 void NATSTransport::unsubscribe(const std::string& topic) {
@@ -106,6 +163,8 @@ void NATSTransport::unsubscribe(const std::string& topic) {
 void NATSTransport::unsubscribe_all() {
 
 }
+
+
 
 // TODO: Implement
 void NATSTransport::request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout) {
