@@ -79,6 +79,23 @@ private:
     std::mutex _sub_mutex;
     std::condition_variable _subs_finished_cv;
 
+    /**
+     * To address the following narrow race condition:
+     *      - In subscribe(), this thread holds _sub_mutex and executes natsConnection_Subscribe().
+     *      - Immediately, that subscription receives a message, so the NATS delivery thread invokes onMessage(). It waits on _sub_mutex.
+     *      - Some error occurs with the NATS connection thread.
+     *      - This thread executes natsSubscription_SetOnCompleteCB(), which fails. The subscription is erased, the mutex is released, it throws.
+     *      - Another thread calls the NATSTransport destructor. Since there are no pending subscriptions, shutdown() succeeds and destruction occurs.
+     *      - The NATS deliver thread resumes, attempts to access _sub_mutex, resulting in use after free.
+     * 
+     * Introduce this static mutex to ensure the subscription lifetime has been guaranteed before the NATS delivery thread ever reaches _sub_mutex.
+     * This approach adds some overhead to each onMessage(), especially if there are many NATSTransport instances sharing this mutex.
+     * 
+     * TODO: Consider opening an issue with cnats to introduce an API function like natsConnection_SubscribeWithCompletion(),
+     * allowing us to register our completion callback before exposing the subscription to delivery threads.
+     */
+    static std::mutex subscription_registration_mutex;
+
     /* Lifecycle management */
     std::mutex _lifecycle_mutex;
     std::condition_variable _lifecycle_cv;
@@ -136,7 +153,7 @@ private:
     /**
      * @brief Callback that a subscription runs after it has completed its lifecycle.
      */
-    static void onSubscriptionComplete(void* closure);
+    static void onSubscriptionComplete(void* closure) noexcept;
 
     // Lifecycle management
     void beginOperation();
@@ -155,5 +172,10 @@ private:
         ~OperationGuard() {
             _transport.endOperation();
         }
+
+        // copying would result in multiple calls to endOperation() for one beginOperation(),
+        // causing underflow of _active_operations and preventing shutdown
+        OperationGuard(const OperationGuard&) = delete;
+        OperationGuard& operator=(const OperationGuard&) = delete;
     };
 };

@@ -160,6 +160,9 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
 
     // Subscribe
     auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{{nullptr, natsSubscription_Destroy}, std::move(handler)});
+
+    std::scoped_lock registration_lock(subscription_registration_mutex);
+
     natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, this);
     if (status != NATS_OK) {
         _subscriptions.erase(it);
@@ -183,6 +186,13 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
     // natsMsg_Destroy() is called if our subsequent operations fail
     std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
     std::string topic = natsMsg_GetSubject(msg);
+
+    {
+        // makes sure the onSubscriptionComplete callback gets registered with NATS, preventing use after free
+        std::scoped_lock registration_lock(NATSTransport::subscription_registration_mutex);
+        if (!natsSubscription_IsValid(sub))
+            return;
+    }
 
     auto* transport = static_cast<NATSTransport*>(closure);
 
@@ -221,7 +231,7 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
     }
 }
 
-void NATSTransport::onSubscriptionComplete(void* closure) {
+void NATSTransport::onSubscriptionComplete(void* closure) noexcept {
     auto* transport = static_cast<NATSTransport*>(closure);
     {
         std::scoped_lock lock(transport->_sub_mutex);
