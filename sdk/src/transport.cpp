@@ -99,8 +99,12 @@ void NATSTransport::shutdown() noexcept {
             return _pending_subscriptions == 0;
         });
 
-        // Connection cleanup
-        _conn.reset();
+        if (_conn) {
+            const auto status = natsConnection_FlushTimeout(_conn.get(), DEFAULT_TIMEOUT.count());
+            if (status != NATS_OK)
+                std::fprintf(stderr, "NATS shutdown flush failed: %s\n", natsStatus_GetText(status));
+            _conn.reset();
+        }
     }
 }
 
@@ -180,31 +184,32 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
 }
 
 void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept {
-    // Message pointer
     if (!msg)
         return;
-    // natsMsg_Destroy() is called if our subsequent operations fail
     std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
-    std::string topic = natsMsg_GetSubject(msg);
-
-    {
-        // makes sure the onSubscriptionComplete callback gets registered with NATS, preventing use after free
-        std::scoped_lock registration_lock(NATSTransport::subscription_registration_mutex);
-        if (!natsSubscription_IsValid(sub))
-            return;
-    }
-
-    auto* transport = static_cast<NATSTransport*>(closure);
-
-    // Prevent operating on a dangling subscription pointer upon unsubscription.
-    std::scoped_lock lock(transport->_sub_mutex);
-
-    auto it = transport->_subscriptions.find(topic);
-
-    if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
-        return;
 
     try {
+        {
+            // A closed subscription may have failed completion registration.
+            // Validate it before touching the transport, then release this lock.
+            std::scoped_lock registration_lock(subscription_registration_mutex);
+            if (!natsSubscription_IsValid(sub))
+                return;
+        }
+
+        auto* transport = static_cast<NATSTransport*>(closure);
+        std::scoped_lock lock(transport->_sub_mutex);
+        {
+            std::scoped_lock lifecycle_lock(transport->_lifecycle_mutex);
+            if (transport->_is_shutdown)
+                return;
+        }
+
+        std::string topic = natsMsg_GetSubject(msg);
+        auto it = transport->_subscriptions.find(topic);
+        if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
+            return;
+
         // Deserialize binary Protobuf data
         std::string serialized(natsMsg_GetData(msg), natsMsg_GetDataLength(msg));
         Envelope envelope = deserializeEnvelope(serialized);
@@ -225,9 +230,9 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         // To avoid clogging the NATS delivery thread, this callback shall do nothing more than offload/schedule work to another thread.
         it->second.handler(envelope);
     } catch (const std::exception& e) {
-        std::cerr << "Failed to process NATS message: " << e.what() << "\n";
+        std::fprintf(stderr, "Failed to process NATS message: %s\n", e.what());
     } catch (...) {
-        std::cerr << "Unknown NATS message processing error\n";
+        std::fputs("Unknown NATS message processing error\n", stderr);
     }
 }
 
@@ -258,5 +263,7 @@ void NATSTransport::unsubscribe_all() {
 
 // TODO: Implement this as my own asynchronous API using publish and subscribe.
 void NATSTransport::request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout) {
+    OperationGuard guard(*this);
 
+    // ...
 }

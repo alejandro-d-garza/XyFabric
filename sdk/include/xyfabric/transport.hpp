@@ -94,7 +94,7 @@ private:
      * TODO: Consider opening an issue with cnats to introduce an API function like natsConnection_SubscribeWithCompletion(),
      * allowing us to register our completion callback before exposing the subscription to delivery threads.
      */
-    static std::mutex subscription_registration_mutex;
+    inline static std::mutex subscription_registration_mutex;
 
     /* Lifecycle management */
     std::mutex _lifecycle_mutex;
@@ -115,7 +115,8 @@ public:
     ~NATSTransport() override;
 
     /**
-     * @brief Blocks incoming operations while ensuring outstanding delivery callbacks finish execution.
+     * @brief Reject new operations, wait for active calls and handlers, then flush buffered publishes.
+     * Call outside delivery handlers. Stop and join external callers before destruction.
      */
     void shutdown() noexcept;
 
@@ -177,5 +178,7 @@ private:
         // causing underflow of _active_operations and preventing shutdown
         OperationGuard(const OperationGuard&) = delete;
         OperationGuard& operator=(const OperationGuard&) = delete;
+        OperationGuard(OperationGuard&&) = delete;
+        OperationGuard& operator=(OperationGuard&&) = delete;
     };
 };
