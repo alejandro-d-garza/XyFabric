@@ -2,6 +2,7 @@
 
 #include "xyfabric/envelope.hpp"
 
+#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <nats/nats.h>
@@ -61,8 +62,10 @@ protected:
  */
 class NATSTransport : public EnvelopeTransport {
 private:
+    /* NATS connection management */
     std::unique_ptr<natsConnection, decltype(&natsConnection_Destroy)> _conn{nullptr, natsConnection_Destroy};
 
+    /* Subscription management */
     using NATSSubscription = std::unique_ptr<natsSubscription, decltype(&natsSubscription_Destroy)>;
 
     struct Subscription {
@@ -70,10 +73,17 @@ private:
         EnvelopeHandler handler;
     };
 
-    // Maps: topic string -> Subscription object
-    std::unordered_map<std::string, Subscription> _subscriptions;
+    using TopicString = std::string;
+    std::unordered_map<TopicString, Subscription> _subscriptions;
+    std::size_t _pending_subscriptions = 0;
     std::mutex _sub_mutex;
-    std::atomic<bool> _is_shutdown = false;
+    std::condition_variable _subs_finished_cv;
+
+    /* Lifecycle management */
+    std::mutex _lifecycle_mutex;
+    std::condition_variable _lifecycle_cv;
+    std::size_t _active_operations = 0;
+    bool _is_shutdown = false;
 public:
     /**
      * Instantiate a NATSTransport.
@@ -83,9 +93,14 @@ public:
     NATSTransport(const std::string& url);
 
     /**
-     * @brief Ensures clean destruction; blocks incoming operations, ensures outstanding ones complete.
+     * @brief Ensures clean shutdown before destruction.
      */
-    ~NATSTransport();
+    ~NATSTransport() override;
+
+    /**
+     * @brief Blocks incoming operations while ensuring outstanding delivery callbacks finish execution.
+     */
+    void shutdown() noexcept;
 
     /**
      * @brief Publish a one-way message via Envelope to a given topic.
@@ -113,5 +128,32 @@ public:
     void request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) override;
 
 private:
+    /**
+     * @brief Callback that NATS subscription delivery thread executes.
+     */
     static void onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept;
+
+    /**
+     * @brief Callback that a subscription runs after it has completed its lifecycle.
+     */
+    static void onSubscriptionComplete(void* closure);
+
+    // Lifecycle management
+    void beginOperation();
+    void endOperation();
+
+    /**
+     * @brief A small RAII wrapper for keeping track of the amount of active operations (publishes, subscribes, etc).
+     */
+    class OperationGuard {
+    private:
+        NATSTransport& _transport;
+    public:
+        explicit OperationGuard(NATSTransport& transport) : _transport(transport) {
+            _transport.beginOperation();
+        }
+        ~OperationGuard() {
+            _transport.endOperation();
+        }
+    };
 };

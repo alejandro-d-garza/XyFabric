@@ -75,14 +75,61 @@ NATSTransport::NATSTransport(const std::string& url) {
     _conn.reset(raw_conn);
 }
 
-// TODO: Implement
-NATSTransport::~NATSTransport() {
 
+
+NATSTransport::~NATSTransport() {
+    shutdown();
+}
+
+void NATSTransport::shutdown() noexcept {
+    // Prevent further operations and wait for outstanding ones
+    {
+        std::unique_lock lock(_lifecycle_mutex);
+        _is_shutdown = true;
+        _lifecycle_cv.wait(lock, [this] {
+            return _active_operations == 0;
+        });
+    }
+    
+    // Subscription cleanup
+    {
+        std::unique_lock lock(_sub_mutex);
+        _subscriptions.clear();
+        _subs_finished_cv.wait(lock, [this] {
+            return _pending_subscriptions == 0;
+        });
+
+        // Connection cleanup
+        _conn.reset();
+    }
+}
+
+
+
+void NATSTransport::beginOperation() {
+    std::scoped_lock lock(_lifecycle_mutex);
+
+    if (_is_shutdown)
+        throw std::runtime_error("Transport is shutting down");
+    
+    ++_active_operations;
+}
+
+void NATSTransport::endOperation() {
+    std::scoped_lock lock(_lifecycle_mutex);
+
+    --_active_operations;
+
+    if (_active_operations == 0) {
+        _lifecycle_cv.notify_all();
+    }
 }
 
 
 
 void NATSTransport::publish(const Envelope& envelope) {
+    OperationGuard guard(*this);
+
     // Serialize Envelope with Protobuf functions
     std::string nats_payload = serializeEnvelope(envelope);
 
@@ -99,6 +146,8 @@ void NATSTransport::publish(const Envelope& envelope) {
 
 
 void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler) {
+    OperationGuard guard(*this);
+
     std::scoped_lock lock(_sub_mutex);
 
     natsSubscription* raw_sub = nullptr;
@@ -112,11 +161,19 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
     // Subscribe
     auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{{nullptr, natsSubscription_Destroy}, std::move(handler)});
     natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, this);
-    
     if (status != NATS_OK) {
         _subscriptions.erase(it);
         throw std::runtime_error("Failed to subscribe: " + std::string(natsStatus_GetText(status)));
     }
+    it->second.handle.reset(raw_sub);
+
+    // Notify NATSTransport when this subscription has completed its lifecycle
+    status = natsSubscription_SetOnCompleteCB(raw_sub, &NATSTransport::onSubscriptionComplete, this);
+    if (status != NATS_OK) {
+        _subscriptions.erase(it);
+        throw std::runtime_error("Failed to subscribe: " + std::string(natsStatus_GetText(status)));
+    }
+    ++_pending_subscriptions;
 }
 
 void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept {
@@ -164,14 +221,26 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
     }
 }
 
+void NATSTransport::onSubscriptionComplete(void* closure) {
+    auto* transport = static_cast<NATSTransport*>(closure);
+    {
+        std::scoped_lock lock(transport->_sub_mutex);
+        if (--(transport->_pending_subscriptions) == 0) {
+            transport->_subs_finished_cv.notify_all();
+        }
+    }
+}
+
 
 
 void NATSTransport::unsubscribe(const std::string& topic) {
+    OperationGuard guard(*this);
     std::scoped_lock lock(_sub_mutex);
     _subscriptions.erase(topic); // RAII handles NATS unsubscription
 }
 
 void NATSTransport::unsubscribe_all() {
+    OperationGuard guard(*this);
     std::scoped_lock lock(_sub_mutex);
     _subscriptions.clear();
 }
