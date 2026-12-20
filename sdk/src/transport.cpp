@@ -1,5 +1,20 @@
 #include <xyfabric/transport.hpp>
+#include <xyfabric/envelope.hpp>
 #include <xyfabric/envelope.pb.h>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <nats/nats.h>
 
 std::string EnvelopeTransport::serializeEnvelope(const Envelope& envelope) {
     xyfabric::sdk::Envelope proto;
@@ -52,7 +67,8 @@ Envelope EnvelopeTransport::deserializeEnvelope(const std::string& envelope_str)
     // Copy payload bytes to envelope
     const auto& pl = proto.payload();
     envelope.payload.resize(pl.size());
-    std::memcpy(envelope.payload.data(), pl.data(), pl.size());
+    if (!pl.empty())
+        std::memcpy(envelope.payload.data(), pl.data(), pl.size());
 
     // Extract timestamp
     using namespace std::chrono;

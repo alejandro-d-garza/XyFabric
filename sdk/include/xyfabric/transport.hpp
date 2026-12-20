@@ -3,11 +3,16 @@
 #include "xyfabric/envelope.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
-#include <nats/nats.h>
+#include <string>
+#include <unordered_map>
 
+#include <nats/nats.h>
 
 using EnvelopeHandler = std::function<void(const Envelope&)>;
 
