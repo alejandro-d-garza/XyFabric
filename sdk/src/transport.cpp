@@ -85,7 +85,7 @@ void NATSTransport::shutdown() noexcept {
     // Prevent further operations and wait for outstanding ones
     {
         std::unique_lock lock(_lifecycle_mutex);
-        _is_shutdown = true;
+        _is_shutdown.store(true);
         _lifecycle_cv.wait(lock, [this] {
             return _active_operations == 0;
         });
@@ -113,7 +113,7 @@ void NATSTransport::shutdown() noexcept {
 void NATSTransport::beginOperation() {
     std::scoped_lock lock(_lifecycle_mutex);
 
-    if (_is_shutdown)
+    if (_is_shutdown.load())
         throw std::runtime_error("Transport is shutting down");
     
     ++_active_operations;
@@ -198,13 +198,10 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         }
 
         auto* transport = static_cast<NATSTransport*>(closure);
-        std::scoped_lock lock(transport->_sub_mutex);
-        {
-            std::scoped_lock lifecycle_lock(transport->_lifecycle_mutex);
-            if (transport->_is_shutdown)
-                return;
-        }
+        if (transport->_is_shutdown.load())
+            return;
 
+        std::scoped_lock lock(transport->_sub_mutex);
         std::string topic = natsMsg_GetSubject(msg);
         auto it = transport->_subscriptions.find(topic);
         if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)

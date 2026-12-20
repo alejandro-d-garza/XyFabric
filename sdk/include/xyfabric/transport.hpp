@@ -2,6 +2,7 @@
 
 #include "xyfabric/envelope.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -100,7 +101,7 @@ private:
     std::mutex _lifecycle_mutex;
     std::condition_variable _lifecycle_cv;
     std::size_t _active_operations = 0;
-    bool _is_shutdown = false;
+    std::atomic<bool> _is_shutdown{false};
 public:
     /**
      * Instantiate a NATSTransport.
