@@ -149,7 +149,10 @@ void NATSTransport::endOperation() {
 
 void NATSTransport::publish(const Envelope& envelope) {
     OperationGuard guard(*this);
+    publishImpl(envelope);
+}
 
+void NATSTransport::publishImpl(const Envelope& envelope) {
     // Serialize Envelope with Protobuf functions
     std::string nats_payload = serializeEnvelope(envelope);
 
@@ -157,7 +160,14 @@ void NATSTransport::publish(const Envelope& envelope) {
         throw std::overflow_error("Serialized payload size exceeds size of int");
 
     // Publish
-    natsStatus status = natsConnection_Publish(_conn.get(), envelope.topic.c_str(), nats_payload.data(), nats_payload.size());
+    natsStatus status;
+    if (envelope.reply_to.empty()) {
+        status = natsConnection_Publish(_conn.get(), envelope.topic.c_str(), nats_payload.data(), nats_payload.size());
+    }
+    else {
+        status = natsConnection_PublishRequest(_conn.get(), envelope.topic.c_str(), envelope.reply_to.c_str(), nats_payload.c_str(), nats_payload.size());
+    }
+
     if (status != NATS_OK) {
         throw std::runtime_error("Failed to publish message to NATS server: " + std::string(natsStatus_GetText(status)));
     }
@@ -165,11 +175,14 @@ void NATSTransport::publish(const Envelope& envelope) {
 
 
 
-void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler) {
+void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler& handler) {
     OperationGuard guard(*this);
+    subscribeImpl(topic, handler);
+}
 
+void NATSTransport::subscribeImpl(const std::string& topic, EnvelopeHandler& handler, std::chrono::milliseconds timeout) {
     std::scoped_lock lock(_sub_mutex);
-
+    
     natsSubscription* raw_sub = nullptr;
 
     // Validate
@@ -179,11 +192,14 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
         throw std::invalid_argument("Empty Envelope handler");
 
     // Subscribe
-    auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{{nullptr, natsSubscription_Destroy}, std::move(handler)});
+    auto [it, inserted] = _subscriptions.try_emplace(topic, Subscription{{nullptr, natsSubscription_Destroy}, std::move(handler), timeout.count() > 0});
 
     std::scoped_lock registration_lock(subscription_registration_mutex);
 
-    natsStatus status = natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, this);
+    natsStatus status = (it->second.one_shot) ? 
+                natsConnection_SubscribeTimeout(&raw_sub, _conn.get(), topic.c_str(), timeout.count(), &NATSTransport::onMessage, this)
+                : natsConnection_Subscribe(&raw_sub, _conn.get(), topic.c_str(), &NATSTransport::onMessage, this);
+
     if (status != NATS_OK) {
         _subscriptions.erase(it);
         throw std::runtime_error("Failed to subscribe: " + std::string(natsStatus_GetText(status)));
@@ -200,8 +216,6 @@ void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler)
 }
 
 void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept {
-    if (!msg)
-        return;
     std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
 
     try {
@@ -217,10 +231,20 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         if (transport->_is_shutdown.load())
             return;
 
-        std::scoped_lock lock(transport->_sub_mutex);
-        std::string topic = natsMsg_GetSubject(msg);
+        std::unique_lock lock(transport->_sub_mutex);
+
+        // TODO: If it's a one-shot subscription, store the callback, unsubscribe, then run the callback
+        std::string topic = (msg) ? natsMsg_GetSubject(msg) : natsSubscription_GetSubject(sub);
         auto it = transport->_subscriptions.find(topic);
         if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
+            return;
+
+        EnvelopeHandler callback = it->second.handler;
+        if (it->second.one_shot)
+            transport->_subscriptions.erase(it);
+        
+        lock.unlock();
+        if (!msg)
             return;
 
         // Deserialize binary Protobuf data
@@ -236,12 +260,9 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         if (const char* reply = natsMsg_GetReply(msg)) {
             envelope.reply_to = reply;
         }
-        else {
-            envelope.reply_to.clear();
-        }
 
-        // To avoid clogging the NATS delivery thread, this callback shall do nothing more than offload/schedule work to another thread.
-        it->second.handler(envelope);
+        // To avoid clogging the NATS delivery thread, callbacks shall do nothing more than offload/schedule work to another thread.
+        callback(envelope);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Failed to process NATS message: %s\n", e.what());
     } catch (...) {
@@ -274,9 +295,29 @@ void NATSTransport::unsubscribe_all() {
 }
 
 
-// TODO: Implement this as my own asynchronous API using publish and subscribe.
-void NATSTransport::request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout) {
+void NATSTransport::request(const Envelope& request, EnvelopeHandler& callback, std::chrono::milliseconds timeout) {
     OperationGuard guard(*this);
 
-    // ...
+    // Validate
+    if (!callback)
+        throw std::invalid_argument("Request Envelope callback cannot be empty");
+    if (timeout.count() < 0)
+        throw std::invalid_argument("Timeout time cannot be negative");
+
+    natsInbox* raw_inbox = nullptr;
+    if (natsInbox_Create(&raw_inbox) != NATS_OK)
+        throw std::runtime_error("Failed to create reply inbox for request");
+    std::unique_ptr<natsInbox, decltype(&natsInbox_Destroy)> inbox(raw_inbox, &natsInbox_Destroy);
+
+    Envelope outgoing = request;
+    outgoing.reply_to = std::string(inbox.get());
+    subscribeImpl(outgoing.reply_to, callback, timeout);
+    try {
+        publishImpl(outgoing);
+    }
+    catch (...) {
+        std::scoped_lock lock(_sub_mutex);
+        _subscriptions.erase(outgoing.reply_to);
+        throw;
+    }
 }

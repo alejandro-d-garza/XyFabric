@@ -34,7 +34,7 @@ public:
     /**
      * @brief Subscribe to a topic to receive Envelopes published to it. Execute the given handler upon receiving an Envelope.
      */
-    virtual void subscribe(const std::string& topic, EnvelopeHandler handler) = 0;
+    virtual void subscribe(const std::string& topic, EnvelopeHandler& handler) = 0;
 
     /**
      * @brief Unsubscribe to a topic to stop receiving Envelopes published to it.
@@ -49,7 +49,7 @@ public:
     /**
      * @brief Publish an Envelope to a topic and expect an Envelope in response within the timeout period.
      */
-    virtual void request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) = 0;
+    virtual void request(const Envelope& request, EnvelopeHandler& callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) = 0;
 
 protected:
     /**
@@ -77,6 +77,7 @@ private:
     struct Subscription {
         NATSSubscription handle{nullptr, natsSubscription_Destroy};
         EnvelopeHandler handler;
+        bool one_shot = false; // receive one message then close
     };
 
     using TopicString = std::string;
@@ -134,7 +135,7 @@ public:
     /**
      * @brief Subscribe to a topic to receive Envelopes published to it. Execute the given handler upon receiving an Envelope.
      */
-    void subscribe(const std::string& topic, EnvelopeHandler handler) override;
+    void subscribe(const std::string& topic, EnvelopeHandler& handler) override;
 
     /**
      * @brief Unsubscribe to a topic to stop receiving Envelopes published to it.
@@ -147,11 +148,17 @@ public:
     void unsubscribe_all() override;
 
     /**
-     * @brief Publish an Envelope to a topic and expect an Envelope in response within the timeout period.
+     * @brief Publish asynchronously and invoke callback at most once for the first reply.
+     * Timeout silently removes the inbox. Zero publishes without waiting for replies.
      */
-    void request(const Envelope& request, EnvelopeHandler callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) override;
+    void request(const Envelope& request, EnvelopeHandler& callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) override;
 
 private:
+    // The actual implementations of publish and subscribe. publish() and subscribe() simply makes these guarded (thread-safe) operations,
+    // and request() will be its own guarded operation that uses these.
+    void publishImpl(const Envelope& envelope);
+    void subscribeImpl(const std::string& topic, EnvelopeHandler& handler, std::chrono::milliseconds timeout = {});
+
     /**
      * @brief Callback that NATS subscription delivery thread executes.
      */
