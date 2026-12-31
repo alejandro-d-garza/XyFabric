@@ -108,9 +108,9 @@ void NATSTransport::shutdown() noexcept {
     }
     
     // Subscription cleanup
+    unsubscribeAllImpl(TransportErrorCode::Shutdown);
     {
         std::unique_lock lock(_sub_mutex);
-        _subscriptions.clear();
         _subs_finished_cv.wait(lock, [this] {
             return _pending_subscriptions == 0;
         });
@@ -175,12 +175,19 @@ void NATSTransport::publishImpl(const Envelope& envelope) {
 
 
 
-void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler& handler) {
+void NATSTransport::subscribe(const std::string& topic, EnvelopeHandler handler) {
     OperationGuard guard(*this);
-    subscribeImpl(topic, handler);
+
+    if (!handler)
+        throw std::invalid_argument("Empty Envelope handler");
+
+    subscribeImpl(topic, [handler = std::move(handler)](RequestResult result) {
+        if (result)
+            handler(result.value());
+    });
 }
 
-void NATSTransport::subscribeImpl(const std::string& topic, EnvelopeHandler& handler, std::chrono::milliseconds timeout) {
+void NATSTransport::subscribeImpl(const std::string& topic, RequestHandler handler, std::chrono::milliseconds timeout) {
     std::scoped_lock lock(_sub_mutex);
     
     natsSubscription* raw_sub = nullptr;
@@ -233,19 +240,34 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
 
         std::unique_lock lock(transport->_sub_mutex);
 
-        // TODO: If it's a one-shot subscription, store the callback, unsubscribe, then run the callback
         std::string topic = (msg) ? natsMsg_GetSubject(msg) : natsSubscription_GetSubject(sub);
         auto it = transport->_subscriptions.find(topic);
         if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
             return;
 
-        EnvelopeHandler callback = it->second.handler;
-        if (it->second.one_shot)
+        RequestHandler callback = it->second.handler;
+        bool one_shot = it->second.one_shot;
+        if (one_shot)
             transport->_subscriptions.erase(it);
         
         lock.unlock();
-        if (!msg)
+
+        // cnats publishes a null message upon subscription timeout
+        if (!msg) {
+            callback(std::unexpected(TransportError{
+                TransportErrorCode::Timeout,
+                "Request timed out"
+            }));
             return;
+        }
+
+        // If this is a requester with no responders, complete request
+        if (one_shot && natsMsg_IsNoResponders(msg)) {
+            callback(std::unexpected(TransportError{
+                TransportErrorCode::NoResponders,
+                "No responders available"
+            }));
+        }
 
         // Deserialize binary Protobuf data
         std::string serialized(natsMsg_GetData(msg), natsMsg_GetDataLength(msg));
@@ -262,7 +284,7 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         }
 
         // To avoid clogging the NATS delivery thread, callbacks shall do nothing more than offload/schedule work to another thread.
-        callback(envelope);
+        callback(std::move(envelope));
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Failed to process NATS message: %s\n", e.what());
     } catch (...) {
@@ -284,25 +306,74 @@ void NATSTransport::onSubscriptionComplete(void* closure) noexcept {
 
 void NATSTransport::unsubscribe(const std::string& topic) {
     OperationGuard guard(*this);
-    std::scoped_lock lock(_sub_mutex);
-    _subscriptions.erase(topic); // RAII handles NATS unsubscription
+    unsubscribeImpl(topic, TransportErrorCode::Cancelled);
 }
+
+void NATSTransport::unsubscribeImpl(const std::string& topic, TransportErrorCode reason) {
+    decltype(_subscriptions)::node_type retired;
+    {
+        std::scoped_lock lock(_sub_mutex);
+        retired = _subscriptions.extract(topic);
+    }
+
+    if (retired.empty())
+        return;
+
+    // destroy the NATS subscription handle via RAII
+    auto& subscription = retired.mapped();
+    subscription.handle.reset();
+
+    if (subscription.one_shot) {
+        subscription.handler(std::unexpected(TransportError{
+            reason,
+            "Request terminated"
+        }));
+    }
+}
+
+
 
 void NATSTransport::unsubscribe_all() {
     OperationGuard guard(*this);
-    std::scoped_lock lock(_sub_mutex);
-    _subscriptions.clear();
+    unsubscribeAllImpl(TransportErrorCode::Cancelled);
+}
+
+void NATSTransport::unsubscribeAllImpl(TransportErrorCode reason) {
+    decltype(_subscriptions) retired;
+    {
+        std::scoped_lock lock(_sub_mutex);
+        retired.swap(_subscriptions);
+    }
+
+    // Destroy NATS subscriptions
+    for (auto& [topic, subscription] : retired) {
+        subscription.handle.reset();
+
+        // If this subscription is an outstanding request, complete it
+        if (subscription.one_shot) {
+            // If the handler throws for some reason, it shouldn't prevent the other requests from being completed
+            try {
+                subscription.handler(std::unexpected(TransportError{
+                    reason,
+                    "Request terminated"
+                }));
+            }
+            catch(...) {
+                std::fputs("Failed to complete outstanding request due to throwing handler\n", stderr);
+            }
+        }
+    }
 }
 
 
-void NATSTransport::request(const Envelope& request, EnvelopeHandler& callback, std::chrono::milliseconds timeout) {
+void NATSTransport::request(const Envelope& request, RequestHandler& callback, std::chrono::milliseconds timeout) {
     OperationGuard guard(*this);
 
     // Validate
     if (!callback)
         throw std::invalid_argument("Request Envelope callback cannot be empty");
-    if (timeout.count() < 0)
-        throw std::invalid_argument("Timeout time cannot be negative");
+    if (timeout.count() <= 0)
+        throw std::invalid_argument("Timeout time must be positive");
 
     natsInbox* raw_inbox = nullptr;
     if (natsInbox_Create(&raw_inbox) != NATS_OK)

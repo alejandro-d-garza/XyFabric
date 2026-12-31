@@ -3,7 +3,7 @@ add_library(xyfabric_sdk STATIC
     src/service.cpp
 )
 add_library(xyfabric::sdk ALIAS xyfabric_sdk)
-target_compile_features(xyfabric_sdk PUBLIC cxx_std_20)
+target_compile_features(xyfabric_sdk PUBLIC cxx_std_23)
 
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
