@@ -1,6 +1,6 @@
 #pragma once
 
-#include "xyfabric/envelope.hpp"
+#include <xyfabric/envelope.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -36,7 +36,8 @@ using RequestResult = std::expected<Envelope, TransportError>;
 using RequestHandler = std::function<void(RequestResult)>;
 
 // short default keeps failed local dependencies from silently blocking workers.
-inline constexpr auto DEFAULT_TIMEOUT = std::chrono::milliseconds(1000);
+using namespace std::chrono_literals;
+inline constexpr auto DEFAULT_TIMEOUT = 1000ms;
 
 /**
  * @brief Transmits Envelopes between services.
