@@ -168,7 +168,6 @@ public:
 
     /**
      * @brief Publish asynchronously and invoke callback at most once for the first reply.
-     * Timeout silently removes the inbox. Zero publishes without waiting for replies.
      */
     void request(const Envelope& request, RequestHandler& callback, std::chrono::milliseconds timeout = DEFAULT_TIMEOUT) override;
 

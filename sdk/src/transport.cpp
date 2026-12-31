@@ -225,6 +225,7 @@ void NATSTransport::subscribeImpl(const std::string& topic, RequestHandler handl
 void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsMsg* msg, void* closure) noexcept {
     std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> message(msg, &natsMsg_Destroy);
 
+    RequestHandler callback;
     try {
         {
             // A closed subscription may have failed completion registration.
@@ -245,7 +246,7 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
         if (it == transport->_subscriptions.end() || it->second.handle.get() != sub)
             return;
 
-        RequestHandler callback = it->second.handler;
+        callback = it->second.handler;
         bool one_shot = it->second.one_shot;
         if (one_shot)
             transport->_subscriptions.erase(it);
@@ -267,14 +268,29 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
                 TransportErrorCode::NoResponders,
                 "No responders available"
             }));
+            return;
         }
 
         // Deserialize binary Protobuf data
         std::string serialized(natsMsg_GetData(msg), natsMsg_GetDataLength(msg));
-        Envelope envelope = deserializeEnvelope(serialized);
+        Envelope envelope;
+        try {
+            envelope = deserializeEnvelope(serialized);
+        }
+        catch (const std::runtime_error& e) {
+            callback(std::unexpected(TransportError{
+                TransportErrorCode::InvalidResponse,
+                "Invalid message deserialization"
+            }));
+            return;
+        }
 
         // Verify topic consistency
         if (envelope.topic != topic) {
+            callback(std::unexpected(TransportError{
+                TransportErrorCode::InvalidResponse,
+                "Envelope topic mismatch with received NATS topic"
+            }));
             throw std::runtime_error("Envelope topic mismatch");
         }
 
@@ -288,6 +304,10 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Failed to process NATS message: %s\n", e.what());
     } catch (...) {
+        callback(std::unexpected(TransportError{
+            TransportErrorCode::InternalError,
+            "Unknown transport error"
+        }));
         std::fputs("Unknown NATS message processing error\n", stderr);
     }
 }
