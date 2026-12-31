@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package xyfabric.contract;
+
+import "google/protobuf/descriptor.proto";
+
+enum MessageType {
+    UNSPECIFIED = 0;
+    EVENT = 1; // for publish/subscribe
+    REQUEST = 2;
+    RESPONSE = 3;
+}
+
+extend google.protobuf.MessageOptions {
+    MessageType type = 50001;
+}
+
+// Thus, developers defining their messages in .proto contracts are enabled to specify their message type.
+// These types shall be enforced at the communication layer. For instance:
+
+/**
+ * import "xyfabric/options.proto";
+ *
+ * message WeatherUpdated {
+ *  // This message should only be published / subscribed to:
+ *  option (xyfabric.contract.type) = EVENT;
+ *
+ *  float temperature = 1;
+ *  float humidity = 2;
+ *  string location = 3;
+ * }
+ */
+
+// Developers may similarly define request and response messages and declare their one-to-one relationship:
+
+/**
+ * message ForecastRequest {
+ *   option (xyfabric.contract.kind) = REQUEST;
+ *
+ *   string location = 1;
+ * }
+ * 
+ * message ForecastResponse {
+ *     option (xyfabric.contract.kind) = RESPONSE;
+ * 
+ *     float temperature = 1;
+ *     float precipitation_probability = 2;
+ * }
+ * 
+ * service Weather {
+ *     rpc GetForecast(ForecastRequest)
+ *         returns (ForecastResponse);
+ * }
+ */
