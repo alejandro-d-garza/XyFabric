@@ -1,31 +1,11 @@
 #include <xyfabric/service.hpp>
+#include <string>
 
-// TODO: Implement
-template<ProtobufMessage Event>
-void Service::publish(const Event& event) {
+Service::Service(std::unique_ptr<EnvelopeTransport> transport, std::string_view name)
+    : _service_name(std::move(name)), _transport(std::make_unique<EnvelopeTransport>(std::move(transport)))
+{}
 
-}
-
-// TODO: Implement
-template<ProtobufMessage Event>
-void Service::subscribe(std::function<void(const Event&)> handler) {
-
-}
-
-// TODO: Implement
-template<ProtobufMessage Request, ProtobufMessage Response>
-void Service::request(const Request& request, std::function<void(const Response&)> response) {
-
-}
-
-// TODO: Implement
-template<ProtobufMessage Request, ProtobufMessage Response>
-std::future<Response> Service::request(const Request& request) {
-
-}
-
-// TODO: Implement
-template<ProtobufMessage Request, ProtobufMessage Response>
-void Service::handle_request(std::function<Response(const Request&)> handler) {
+// TODO: Implement. Probably with Boost.UUID
+std::string generateUUID() {
 
 }

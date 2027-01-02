@@ -108,7 +108,7 @@ void NATSTransport::shutdown() noexcept {
     }
     
     // Subscription cleanup
-    unsubscribeAllImpl(TransportErrorCode::Shutdown);
+    unsubscribeAllImpl(ErrorCode::Shutdown);
     {
         std::unique_lock lock(_sub_mutex);
         _subs_finished_cv.wait(lock, [this] {
@@ -255,8 +255,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
 
         // cnats publishes a null message upon subscription timeout
         if (!msg) {
-            callback(std::unexpected(TransportError{
-                TransportErrorCode::Timeout,
+            callback(std::unexpected(Error{
+                ErrorCode::Timeout,
                 "Request timed out"
             }));
             return;
@@ -264,8 +264,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
 
         // If this is a requester with no responders, complete request
         if (one_shot && natsMsg_IsNoResponders(msg)) {
-            callback(std::unexpected(TransportError{
-                TransportErrorCode::NoResponders,
+            callback(std::unexpected(Error{
+                ErrorCode::NoResponders,
                 "No responders available"
             }));
             return;
@@ -278,8 +278,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
             envelope = deserializeEnvelope(serialized);
         }
         catch (const std::runtime_error& e) {
-            callback(std::unexpected(TransportError{
-                TransportErrorCode::InvalidResponse,
+            callback(std::unexpected(Error{
+                ErrorCode::InvalidResponse,
                 "Invalid message deserialization"
             }));
             return;
@@ -287,8 +287,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
 
         // Verify topic consistency
         if (envelope.topic != topic) {
-            callback(std::unexpected(TransportError{
-                TransportErrorCode::InvalidResponse,
+            callback(std::unexpected(Error{
+                ErrorCode::InvalidResponse,
                 "Envelope topic mismatch with received NATS topic"
             }));
             throw std::runtime_error("Envelope topic mismatch");
@@ -304,8 +304,8 @@ void NATSTransport::onMessage(natsConnection* conn, natsSubscription* sub, natsM
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Failed to process NATS message: %s\n", e.what());
     } catch (...) {
-        callback(std::unexpected(TransportError{
-            TransportErrorCode::InternalError,
+        callback(std::unexpected(Error{
+            ErrorCode::InternalError,
             "Unknown transport error"
         }));
         std::fputs("Unknown NATS message processing error\n", stderr);
@@ -326,10 +326,10 @@ void NATSTransport::onSubscriptionComplete(void* closure) noexcept {
 
 void NATSTransport::unsubscribe(const std::string& topic) {
     OperationGuard guard(*this);
-    unsubscribeImpl(topic, TransportErrorCode::Cancelled);
+    unsubscribeImpl(topic, ErrorCode::Cancelled);
 }
 
-void NATSTransport::unsubscribeImpl(const std::string& topic, TransportErrorCode reason) {
+void NATSTransport::unsubscribeImpl(const std::string& topic, ErrorCode reason) {
     decltype(_subscriptions)::node_type retired;
     {
         std::scoped_lock lock(_sub_mutex);
@@ -344,7 +344,7 @@ void NATSTransport::unsubscribeImpl(const std::string& topic, TransportErrorCode
     subscription.handle.reset();
 
     if (subscription.one_shot) {
-        subscription.handler(std::unexpected(TransportError{
+        subscription.handler(std::unexpected(Error{
             reason,
             "Request terminated"
         }));
@@ -355,10 +355,10 @@ void NATSTransport::unsubscribeImpl(const std::string& topic, TransportErrorCode
 
 void NATSTransport::unsubscribe_all() {
     OperationGuard guard(*this);
-    unsubscribeAllImpl(TransportErrorCode::Cancelled);
+    unsubscribeAllImpl(ErrorCode::Cancelled);
 }
 
-void NATSTransport::unsubscribeAllImpl(TransportErrorCode reason) {
+void NATSTransport::unsubscribeAllImpl(ErrorCode reason) {
     decltype(_subscriptions) retired;
     {
         std::scoped_lock lock(_sub_mutex);
@@ -373,7 +373,7 @@ void NATSTransport::unsubscribeAllImpl(TransportErrorCode reason) {
         if (subscription.one_shot) {
             // If the handler throws for some reason, it shouldn't prevent the other requests from being completed
             try {
-                subscription.handler(std::unexpected(TransportError{
+                subscription.handler(std::unexpected(Error{
                     reason,
                     "Request terminated"
                 }));

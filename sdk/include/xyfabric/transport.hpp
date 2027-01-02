@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xyfabric/error.hpp>
 #include <xyfabric/envelope.hpp>
 
 #include <atomic>
@@ -17,22 +18,7 @@
 
 using EnvelopeHandler = std::function<void(const Envelope&)>;
 
-enum class TransportErrorCode {
-    Timeout,
-    NoResponders,
-    ConnectionLost,
-    InvalidResponse,
-    Cancelled,
-    Shutdown,
-    InternalError
-};
-
-struct TransportError {
-    TransportErrorCode code;
-    std::string message;
-};
-
-using RequestResult = std::expected<Envelope, TransportError>;
+using RequestResult = std::expected<Envelope, Error>;
 using RequestHandler = std::function<void(RequestResult)>;
 
 // short default keeps failed local dependencies from silently blocking workers.
@@ -177,8 +163,8 @@ private:
     // and request() will be its own guarded operation that uses these.
     void publishImpl(const Envelope& envelope);
     void subscribeImpl(const std::string& topic, RequestHandler handler, std::chrono::milliseconds timeout = {});
-    void unsubscribeImpl(const std::string& topic, TransportErrorCode reason);
-    void unsubscribeAllImpl(TransportErrorCode reason);
+    void unsubscribeImpl(const std::string& topic, ErrorCode reason);
+    void unsubscribeAllImpl(ErrorCode reason);
 
     /**
      * @brief Callback that NATS subscription delivery thread executes.

@@ -29,7 +29,7 @@ protobuf_generate(
     LANGUAGE cpp
     IMPORT_DIRS "${PROTO_DIR}"
     PROTOC_OUT_DIR "${PROTO_GEN_DIR}"
-    PROTOS "${PROTO_DIR}/xyfabric/envelope.proto"
+    PROTOS "${PROTO_DIR}/xyfabric/envelope.proto" "${PROTO_DIR}/xyfabric/options.proto"
 )
 
 target_include_directories(xyfabric_sdk PUBLIC
